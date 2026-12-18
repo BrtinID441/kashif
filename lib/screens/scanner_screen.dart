@@ -1,9 +1,9 @@
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import '../face_signature.dart';
 
 class ScannerScreen extends StatefulWidget {
   const ScannerScreen({super.key});
@@ -16,6 +16,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
   CameraController? _controller;
   List<CameraDescription> _cameras = [];
   bool _isScanning = false;
+  String? _cameraError;
 
   @override
   void initState() {
@@ -24,11 +25,31 @@ class _ScannerScreenState extends State<ScannerScreen> {
   }
 
   Future<void> _initCamera() async {
-    _cameras = await availableCameras();
-    if (_cameras.isNotEmpty) {
-      _controller = CameraController(_cameras[0], ResolutionPreset.medium);
+    try {
+      _cameras = await availableCameras();
+      CameraDescription? camera;
+      for (final candidate in _cameras) {
+        if (candidate.lensDirection == CameraLensDirection.front) {
+          camera = candidate;
+          break;
+        }
+      }
+      final selectedCamera = camera ?? (_cameras.isNotEmpty ? _cameras.first : null);
+      if (selectedCamera == null) {
+        if (!mounted) return;
+        setState(() => _cameraError = 'لا توجد كاميرا متاحة');
+        return;
+      }
+      _controller = CameraController(
+        selectedCamera,
+        ResolutionPreset.high,
+        enableAudio: false,
+      );
       await _controller!.initialize();
       if (mounted) setState(() {});
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _cameraError = 'تعذر تشغيل الكاميرا: $e');
     }
   }
 
@@ -41,11 +62,16 @@ class _ScannerScreenState extends State<ScannerScreen> {
       final File imageFile = File(photo.path);
 
       final inputImage = InputImage.fromFile(imageFile);
-      final faceDetector = FaceDetector(options: FaceDetectorOptions(
-        enableClassification: true,
-        enableContours: true,
-        enableLandmarks: true,
-      ));
+      final faceDetector = FaceDetector(
+        options: FaceDetectorOptions(
+          enableClassification: true,
+          enableContours: true,
+          enableLandmarks: true,
+          enableTracking: true,
+          minFaceSize: 0.15,
+          performanceMode: FaceDetectorMode.accurate,
+        ),
+      );
       final faces = await faceDetector.processImage(inputImage);
       await faceDetector.close();
 
@@ -55,8 +81,12 @@ class _ScannerScreenState extends State<ScannerScreen> {
         _showDialog('لم يتم اكتشاف وجه', 'يرجى التقاط صورة واضحة للوجه');
         return;
       }
+      if (faces.length > 1) {
+        _showDialog('تم اكتشاف أكثر من وجه', 'يرجى أن يظهر شخص واحد فقط في الصورة');
+        return;
+      }
 
-      final capturedSignature = _buildFaceSignature(faces.first);
+      final capturedSignature = buildFaceSignature(faces.first);
 
       final box = Hive.box('peopleBox');
       String? bestMatchName;
@@ -69,8 +99,8 @@ class _ScannerScreenState extends State<ScannerScreen> {
         final storedSig = person['faceSignature'] as String?;
         if (storedSig == null) continue;
 
-        final score = _compareSignatures(capturedSignature, storedSig);
-        if (score > bestScore && score > 0.5) {
+        final score = compareFaceSignatures(capturedSignature, storedSig);
+        if (score > bestScore && score > 0.68) {
           bestScore = score;
           bestMatchName = person['name'] as String?;
           bestMatchMessages = List<String>.from(person['messages'] ?? []);
@@ -85,38 +115,6 @@ class _ScannerScreenState extends State<ScannerScreen> {
     } catch (e) {
       setState(() => _isScanning = false);
       _showDialog('خطأ', 'حدث خطأ أثناء المسح: $e');
-    }
-  }
-
-  Map<String, double> _buildFaceSignature(Face face) {
-    return {
-      'bbWidth': face.boundingBox.width.toDouble(),
-      'bbHeight': face.boundingBox.height.toDouble(),
-      'bbLeft': face.boundingBox.left.toDouble(),
-      'bbTop': face.boundingBox.top.toDouble(),
-      'headZ': face.headEulerAngleZ ?? 0.0,
-      'smile': face.smilingProbability ?? 0.0,
-      'leftEye': face.leftEyeOpenProbability ?? 0.0,
-      'rightEye': face.rightEyeOpenProbability ?? 0.0,
-    };
-  }
-
-  double _compareSignatures(Map<String, double> a, String bJson) {
-    try {
-      final b = Map<String, double>.from(jsonDecode(bJson) as Map);
-      double diff = 0;
-      int count = 0;
-      a.forEach((key, val) {
-        if (b.containsKey(key)) {
-          diff += (val - b[key]!).abs();
-          count++;
-        }
-      });
-      if (count == 0) return 0.0;
-      final avgDiff = diff / count;
-      return 1.0 / (1.0 + avgDiff * 2);
-    } catch (e) {
-      return 0.0;
     }
   }
 
@@ -207,8 +205,19 @@ class _ScannerScreenState extends State<ScannerScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
-      body: _controller == null || !_controller!.value.isInitialized
-          ? const Center(child: CircularProgressIndicator())
+      body: _cameraError != null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(
+                  _cameraError!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 16),
+                ),
+              ),
+            )
+          : _controller == null || !_controller!.value.isInitialized
+          ? const Center(child: CircularProgressIndicator(color: Colors.white))
           : Stack(
               children: [
                 // Camera preview with border

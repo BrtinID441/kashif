@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
+import '../face_signature.dart';
 
 class AdminScreen extends StatefulWidget {
   const AdminScreen({super.key});
@@ -40,28 +41,21 @@ class _AdminScreenState extends State<AdminScreen> {
 
   Future<String?> _generateFaceSignature(File imageFile) async {
     final inputImage = InputImage.fromFile(imageFile);
-    final faceDetector = FaceDetector(options: FaceDetectorOptions(
-      enableClassification: true,
-      enableContours: true,
-      enableLandmarks: true,
-    ));
+    final faceDetector = FaceDetector(
+      options: FaceDetectorOptions(
+        enableClassification: true,
+        enableContours: true,
+        enableLandmarks: true,
+        enableTracking: true,
+        minFaceSize: 0.15,
+        performanceMode: FaceDetectorMode.accurate,
+      ),
+    );
     final faces = await faceDetector.processImage(inputImage);
     await faceDetector.close();
     if (faces.isEmpty) return null;
-    return jsonEncode(_buildFaceSignature(faces.first));
-  }
-
-  Map<String, double> _buildFaceSignature(Face face) {
-    return {
-      'bbWidth': face.boundingBox.width.toDouble(),
-      'bbHeight': face.boundingBox.height.toDouble(),
-      'bbLeft': face.boundingBox.left.toDouble(),
-      'bbTop': face.boundingBox.top.toDouble(),
-      'headZ': face.headEulerAngleZ ?? 0.0,
-      'smile': face.smilingProbability ?? 0.0,
-      'leftEye': face.leftEyeOpenProbability ?? 0.0,
-      'rightEye': face.rightEyeOpenProbability ?? 0.0,
-    };
+    if (faces.length > 1) return null;
+    return jsonEncode(buildFaceSignature(faces.first));
   }
 
   void _saveData() {

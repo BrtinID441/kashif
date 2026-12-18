@@ -5,6 +5,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import '../face_signature.dart';
+import '../sface_embedding_service.dart';
 
 class AdminScreen extends StatefulWidget {
   const AdminScreen({super.key});
@@ -18,6 +19,7 @@ class _AdminScreenState extends State<AdminScreen> {
   final _messageController = TextEditingController();
   final List<File> _images = [];
   final List<String> _faceSignatures = [];
+  final List<String> _faceEmbeddings = [];
   bool _isGenerating = false;
 
   Future<void> _pickImage() async {
@@ -28,18 +30,25 @@ class _AdminScreenState extends State<AdminScreen> {
           ..clear()
           ..addAll(pickedFiles.map((file) => File(file.path)));
         _faceSignatures.clear();
+        _faceEmbeddings.clear();
         _isGenerating = true;
       });
       final signatures = <String>[];
+      final embeddings = <String>[];
       for (final imageFile in _images) {
         final signature = await _generateFaceSignature(imageFile);
         if (signature != null) signatures.add(signature);
+        final embedding = await _generateFaceEmbedding(imageFile);
+        if (embedding != null) embeddings.add(embedding);
       }
       if (mounted) {
         setState(() {
           _faceSignatures
             ..clear()
             ..addAll(signatures);
+          _faceEmbeddings
+            ..clear()
+            ..addAll(embeddings);
           _isGenerating = false;
         });
       }
@@ -65,6 +74,25 @@ class _AdminScreenState extends State<AdminScreen> {
     return jsonEncode(buildFaceSignature(faces.first));
   }
 
+  Future<String?> _generateFaceEmbedding(File imageFile) async {
+    final inputImage = InputImage.fromFile(imageFile);
+    final faceDetector = FaceDetector(
+      options: FaceDetectorOptions(
+        enableContours: false,
+        enableLandmarks: true,
+        enableTracking: false,
+        minFaceSize: 0.15,
+        performanceMode: FaceDetectorMode.accurate,
+      ),
+    );
+    final faces = await faceDetector.processImage(inputImage);
+    await faceDetector.close();
+    if (faces.length != 1) return null;
+    final embedding =
+        await SFaceEmbeddingService.instance.embedding(imageFile, faces.first);
+    return SFaceEmbeddingService.instance.encodeEmbedding(embedding);
+  }
+
   void _saveData() {
     if (_nameController.text.isNotEmpty &&
         _images.isNotEmpty &&
@@ -77,6 +105,9 @@ class _AdminScreenState extends State<AdminScreen> {
         'messages': [_messageController.text],
         'faceSignature': _faceSignatures.first,
         'faceSignatures': _faceSignatures,
+        'faceEmbedding':
+            _faceEmbeddings.isNotEmpty ? _faceEmbeddings.first : null,
+        'faceEmbeddings': _faceEmbeddings,
       });
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

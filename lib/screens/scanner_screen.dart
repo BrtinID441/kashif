@@ -4,6 +4,7 @@ import 'package:camera/camera.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import '../face_signature.dart';
+import '../sface_embedding_service.dart';
 
 class ScannerScreen extends StatefulWidget {
   const ScannerScreen({super.key});
@@ -99,6 +100,13 @@ class _ScannerScreenState extends State<ScannerScreen> {
       }
 
       final capturedSignature = buildFaceSignature(faces.first);
+      List<double>? capturedEmbedding;
+      try {
+        capturedEmbedding =
+            await SFaceEmbeddingService.instance.embedding(imageFile, faces.first);
+      } catch (_) {
+        capturedEmbedding = null;
+      }
 
       final box = Hive.box('peopleBox');
       String? bestMatchName;
@@ -115,16 +123,47 @@ class _ScannerScreenState extends State<ScannerScreen> {
         }
         final legacy = person['faceSignature'] as String?;
         if (legacy != null) storedSignatures.add(legacy);
-        if (storedSignatures.isEmpty) continue;
+        final storedEmbeddings = <List<double>>[];
+        final multipleEmbeddings = person['faceEmbeddings'];
+        if (multipleEmbeddings is List) {
+          storedEmbeddings.addAll(
+            multipleEmbeddings.whereType<String>().map(
+                  (value) => SFaceEmbeddingService.instance.decodeEmbedding(value),
+                ),
+          );
+        }
+        final legacyEmbedding = person['faceEmbedding'] as String?;
+        if (legacyEmbedding != null) {
+          storedEmbeddings.add(
+            SFaceEmbeddingService.instance.decodeEmbedding(legacyEmbedding),
+          );
+        }
+
+        if (storedSignatures.isEmpty && storedEmbeddings.isEmpty) continue;
 
         var score = 0.0;
-        for (final storedSignature in storedSignatures.toSet()) {
-          score = [
-            score,
-            compareFaceSignatures(capturedSignature, storedSignature),
-          ].reduce((a, b) => a > b ? a : b);
+        if (capturedEmbedding != null && storedEmbeddings.isNotEmpty) {
+          for (final storedEmbedding in storedEmbeddings) {
+            final embeddingScore =
+                SFaceEmbeddingService.instance.cosineSimilarity(
+              capturedEmbedding,
+              storedEmbedding,
+            );
+            if (embeddingScore > score) score = embeddingScore;
+          }
+        } else {
+          for (final storedSignature in storedSignatures.toSet()) {
+            score = [
+              score,
+              compareFaceSignatures(capturedSignature, storedSignature),
+            ].reduce((a, b) => a > b ? a : b);
+          }
         }
-        if (score > bestScore && score > 0.58) {
+        final threshold = capturedEmbedding != null &&
+                storedEmbeddings.isNotEmpty
+            ? 0.363
+            : 0.58;
+        if (score > bestScore && score > threshold) {
           bestScore = score;
           bestMatchName = person['name'] as String?;
           bestMatchMessages = List<String>.from(person['messages'] ?? []);

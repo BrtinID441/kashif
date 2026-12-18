@@ -17,6 +17,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
   List<CameraDescription> _cameras = [];
   bool _isScanning = false;
   String? _cameraError;
+  CameraLensDirection _lensDirection = CameraLensDirection.front;
 
   @override
   void initState() {
@@ -29,7 +30,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
       _cameras = await availableCameras();
       CameraDescription? camera;
       for (final candidate in _cameras) {
-        if (candidate.lensDirection == CameraLensDirection.front) {
+        if (candidate.lensDirection == _lensDirection) {
           camera = candidate;
           break;
         }
@@ -51,6 +52,17 @@ class _ScannerScreenState extends State<ScannerScreen> {
       if (!mounted) return;
       setState(() => _cameraError = 'تعذر تشغيل الكاميرا: $e');
     }
+  }
+
+  Future<void> _switchCamera() async {
+    if (_cameras.length < 2) return;
+    await _controller?.dispose();
+    _controller = null;
+    final nextDirection = _lensDirection == CameraLensDirection.front
+        ? CameraLensDirection.back
+        : CameraLensDirection.front;
+    if (mounted) setState(() => _lensDirection = nextDirection);
+    await _initCamera();
   }
 
   Future<void> _captureAndScan() async {
@@ -96,11 +108,23 @@ class _ScannerScreenState extends State<ScannerScreen> {
       for (int i = 0; i < box.length; i++) {
         final person = box.getAt(i) as Map?;
         if (person == null) continue;
-        final storedSig = person['faceSignature'] as String?;
-        if (storedSig == null) continue;
+        final storedSignatures = <String>[];
+        final multiple = person['faceSignatures'];
+        if (multiple is List) {
+          storedSignatures.addAll(multiple.whereType<String>());
+        }
+        final legacy = person['faceSignature'] as String?;
+        if (legacy != null) storedSignatures.add(legacy);
+        if (storedSignatures.isEmpty) continue;
 
-        final score = compareFaceSignatures(capturedSignature, storedSig);
-        if (score > bestScore && score > 0.68) {
+        var score = 0.0;
+        for (final storedSignature in storedSignatures.toSet()) {
+          score = [
+            score,
+            compareFaceSignatures(capturedSignature, storedSignature),
+          ].reduce((a, b) => a > b ? a : b);
+        }
+        if (score > bestScore && score > 0.58) {
           bestScore = score;
           bestMatchName = person['name'] as String?;
           bestMatchMessages = List<String>.from(person['messages'] ?? []);
@@ -241,6 +265,21 @@ class _ScannerScreenState extends State<ScannerScreen> {
                   child: IgnorePointer(
                     child: CustomPaint(
                       painter: ScannerFramePainter(),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 48,
+                  right: 16,
+                  child: SafeArea(
+                    child: FilledButton.icon(
+                      onPressed: _isScanning ? null : _switchCamera,
+                      icon: const Icon(Icons.cameraswitch_rounded),
+                      label: Text(
+                        _lensDirection == CameraLensDirection.front
+                            ? 'أمامية'
+                            : 'خلفية',
+                      ),
                     ),
                   ),
                 ),

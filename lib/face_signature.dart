@@ -1,18 +1,10 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 
 Map<String, double> buildFaceSignature(Face face) {
-  final box = face.boundingBox;
-  final signature = <String, double>{
-    'version': 1,
-    'bbRatio': box.width / box.height,
-    'headX': face.headEulerAngleX ?? 0,
-    'headY': face.headEulerAngleY ?? 0,
-    'headZ': face.headEulerAngleZ ?? 0,
-  };
-
-  const types = [
+  const types = <FaceLandmarkType>[
     FaceLandmarkType.leftEye,
     FaceLandmarkType.rightEye,
     FaceLandmarkType.noseBase,
@@ -21,43 +13,46 @@ Map<String, double> buildFaceSignature(Face face) {
     FaceLandmarkType.bottomMouth,
   ];
 
-  final points = <FaceLandmarkType, List<double>>{};
+  final points = <FaceLandmarkType, Point<double>>{};
   for (final type in types) {
     final landmark = face.landmarks[type];
-    if (landmark == null) {
-      signature['lm_${type.name}_x'] = -1;
-      signature['lm_${type.name}_y'] = -1;
-      continue;
-    }
-    final point = [
-      (landmark.position.x - box.left) / box.width,
-      (landmark.position.y - box.top) / box.height,
-    ];
-    points[type] = point;
-    signature['lm_${type.name}_x'] = point[0];
-    signature['lm_${type.name}_y'] = point[1];
+    if (landmark == null) continue;
+    points[type] = Point(
+      landmark.position.x.toDouble(),
+      landmark.position.y.toDouble(),
+    );
   }
 
-  double? distance(FaceLandmarkType a, FaceLandmarkType b) {
-    final first = points[a];
-    final second = points[b];
-    if (first == null || second == null) return null;
-    final dx = first[0] - second[0];
-    final dy = first[1] - second[1];
-    return dx * dx + dy * dy;
+  final leftEye = points[FaceLandmarkType.leftEye];
+  final rightEye = points[FaceLandmarkType.rightEye];
+  if (leftEye == null || rightEye == null) {
+    return {'version': 2};
   }
 
-  final pairs = [
-    (FaceLandmarkType.leftEye, FaceLandmarkType.rightEye, 'eyes'),
-    (FaceLandmarkType.leftEye, FaceLandmarkType.noseBase, 'leftEyeNose'),
-    (FaceLandmarkType.rightEye, FaceLandmarkType.noseBase, 'rightEyeNose'),
-    (FaceLandmarkType.leftMouth, FaceLandmarkType.rightMouth, 'mouth'),
-  ];
-  for (final pair in pairs) {
-    final value = distance(pair.$1, pair.$2);
-    signature['dist_${pair.$3}'] = value ?? -1;
-  }
+  final eyeDistance = leftEye.distanceTo(rightEye);
+  if (eyeDistance < 1) return {'version': 2};
 
+  final eyeMid = Point(
+    (leftEye.x + rightEye.x) / 2,
+    (leftEye.y + rightEye.y) / 2,
+  );
+  final eyeAngle = atan2(rightEye.y - leftEye.y, rightEye.x - leftEye.x);
+  final cosAngle = cos(-eyeAngle);
+  final sinAngle = sin(-eyeAngle);
+
+  final signature = <String, double>{'version': 2};
+  for (final type in types) {
+    final point = points[type];
+    if (point == null) continue;
+    final translatedX = point.x - eyeMid.x;
+    final translatedY = point.y - eyeMid.y;
+    final canonicalX =
+        (translatedX * cosAngle - translatedY * sinAngle) / eyeDistance;
+    final canonicalY =
+        (translatedX * sinAngle + translatedY * cosAngle) / eyeDistance;
+    signature['${type.name}_x'] = canonicalX;
+    signature['${type.name}_y'] = canonicalY;
+  }
   return signature;
 }
 
@@ -69,25 +64,34 @@ double compareFaceSignatures(Map<String, double> captured, String storedJson) {
       (key, value) => MapEntry(key.toString(), (value as num).toDouble()),
     );
 
-    if (stored['version'] == 1) {
-      final keys = captured.keys.where(
-        (key) => key != 'version' && stored.containsKey(key),
-      );
-      if (keys.isEmpty) return 0;
-
-      var totalDifference = 0.0;
+    if (stored['version'] == 2) {
+      final types = [
+        'leftEye',
+        'rightEye',
+        'noseBase',
+        'leftMouth',
+        'rightMouth',
+        'bottomMouth',
+      ];
+      var totalDistance = 0.0;
       var compared = 0;
-      for (final key in keys) {
-        final expected = captured[key]!;
-        final actual = stored[key]!;
-        if (expected < 0 || actual < 0) continue;
-        totalDifference += (expected - actual).abs();
+      for (final type in types) {
+        final xKey = '${type}_x';
+        final yKey = '${type}_y';
+        if (!captured.containsKey(xKey) ||
+            !captured.containsKey(yKey) ||
+            !stored.containsKey(xKey) ||
+            !stored.containsKey(yKey)) {
+          continue;
+        }
+        final dx = captured[xKey]! - stored[xKey]!;
+        final dy = captured[yKey]! - stored[yKey]!;
+        totalDistance += sqrt(dx * dx + dy * dy);
         compared++;
       }
-      if (compared < 8) return 0;
-
-      final averageDifference = totalDifference / compared;
-      return 1 / (1 + averageDifference * 4);
+      if (compared < 4) return 0;
+      final averageDistance = totalDistance / compared;
+      return 1 / (1 + averageDistance * 3);
     }
 
     var difference = 0.0;

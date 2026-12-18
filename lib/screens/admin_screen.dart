@@ -16,23 +16,30 @@ class AdminScreen extends StatefulWidget {
 class _AdminScreenState extends State<AdminScreen> {
   final _nameController = TextEditingController();
   final _messageController = TextEditingController();
-  File? _image;
-  String? _faceSignature;
+  final List<File> _images = [];
+  final List<String> _faceSignatures = [];
   bool _isGenerating = false;
 
   Future<void> _pickImage() async {
-    final pickedFile = await ImagePicker().pickImage(source: ImageSource.gallery);
-    if (pickedFile != null) {
-      final imageFile = File(pickedFile.path);
+    final pickedFiles = await ImagePicker().pickMultiImage();
+    if (pickedFiles.isNotEmpty) {
       setState(() {
-        _image = imageFile;
-        _faceSignature = null;
+        _images
+          ..clear()
+          ..addAll(pickedFiles.map((file) => File(file.path)));
+        _faceSignatures.clear();
         _isGenerating = true;
       });
-      final signature = await _generateFaceSignature(imageFile);
+      final signatures = <String>[];
+      for (final imageFile in _images) {
+        final signature = await _generateFaceSignature(imageFile);
+        if (signature != null) signatures.add(signature);
+      }
       if (mounted) {
         setState(() {
-          _faceSignature = signature;
+          _faceSignatures
+            ..clear()
+            ..addAll(signatures);
           _isGenerating = false;
         });
       }
@@ -60,14 +67,16 @@ class _AdminScreenState extends State<AdminScreen> {
 
   void _saveData() {
     if (_nameController.text.isNotEmpty &&
-        _image != null &&
-        _faceSignature != null) {
+        _images.isNotEmpty &&
+        _faceSignatures.isNotEmpty) {
       final box = Hive.box('peopleBox');
       box.add({
         'name': _nameController.text,
-        'imagePath': _image!.path,
+        'imagePath': _images.first.path,
+        'imagePaths': _images.map((image) => image.path).toList(),
         'messages': [_messageController.text],
-        'faceSignature': _faceSignature,
+        'faceSignature': _faceSignatures.first,
+        'faceSignatures': _faceSignatures,
       });
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -162,7 +171,7 @@ class _AdminScreenState extends State<AdminScreen> {
                   ),
                 ),
               ],
-              if (_faceSignature != null && !_isGenerating) ...[
+              if (_faceSignatures.isNotEmpty && !_isGenerating) ...[
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
@@ -280,7 +289,7 @@ class _AdminScreenState extends State<AdminScreen> {
               color: Colors.white,
               borderRadius: BorderRadius.circular(20),
               border: Border.all(
-                color: _image != null ? const Color(0xFF10B981) : const Color(0xFFE2E8F0),
+                color: _images.isNotEmpty ? const Color(0xFF10B981) : const Color(0xFFE2E8F0),
                 width: 2,
                 style: BorderStyle.solid,
               ),
@@ -292,14 +301,20 @@ class _AdminScreenState extends State<AdminScreen> {
                 ),
               ],
             ),
-            child: _image != null
-                ? ClipRRect(
-                    borderRadius: BorderRadius.circular(18),
-                    child: Image.file(
-                      _image!,
-                      width: double.infinity,
-                      height: 200,
-                      fit: BoxFit.cover,
+            child: _images.isNotEmpty
+                ? GridView.builder(
+                    padding: const EdgeInsets.all(8),
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 3,
+                      crossAxisSpacing: 8,
+                      mainAxisSpacing: 8,
+                    ),
+                    itemCount: _images.length,
+                    itemBuilder: (_, index) => ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.file(_images[index], fit: BoxFit.cover),
                     ),
                   )
                 : Column(
@@ -312,7 +327,7 @@ class _AdminScreenState extends State<AdminScreen> {
                       ),
                       const SizedBox(height: 12),
                       const Text(
-                        'انقر لاختيار صورة من المعرض',
+                        'انقر لاختيار عدة صور للشخص من المعرض',
                         style: TextStyle(
                           color: Color(0xFF64748B),
                           fontSize: 14,

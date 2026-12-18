@@ -1,10 +1,9 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'dart:math';
+
 import 'package:camera/camera.dart';
-import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
+import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
-import '../face_signature.dart';
-import '../sface_embedding_service.dart';
 
 class ScannerScreen extends StatefulWidget {
   const ScannerScreen({super.key});
@@ -14,414 +13,188 @@ class ScannerScreen extends StatefulWidget {
 }
 
 class _ScannerScreenState extends State<ScannerScreen> {
-  CameraController? _controller;
-  List<CameraDescription> _cameras = [];
-  bool _isScanning = false;
+  final _nameController = TextEditingController();
+  CameraController? _cameraController;
   String? _cameraError;
-  CameraLensDirection _lensDirection = CameraLensDirection.front;
+  File? _photo;
+  bool _isAnalyzing = false;
 
   @override
   void initState() {
     super.initState();
-    _initCamera();
+    _initCamera(CameraLensDirection.front);
   }
 
-  Future<void> _initCamera() async {
+  Future<void> _initCamera(CameraLensDirection direction) async {
+    await _cameraController?.dispose();
     try {
-      _cameras = await availableCameras();
-      CameraDescription? camera;
-      for (final candidate in _cameras) {
-        if (candidate.lensDirection == _lensDirection) {
-          camera = candidate;
+      final cameras = await availableCameras();
+      CameraDescription? selected;
+      for (final camera in cameras) {
+        if (camera.lensDirection == direction) {
+          selected = camera;
           break;
         }
       }
-      final selectedCamera = camera ?? (_cameras.isNotEmpty ? _cameras.first : null);
-      if (selectedCamera == null) {
-        if (!mounted) return;
-        setState(() => _cameraError = 'لا توجد كاميرا متاحة');
-        return;
-      }
-      _controller = CameraController(
-        selectedCamera,
-        ResolutionPreset.high,
+      selected ??= cameras.isNotEmpty ? cameras.first : null;
+      if (selected == null) throw Exception('لا توجد كاميرا متاحة');
+      final controller = CameraController(
+        selected,
+        ResolutionPreset.medium,
         enableAudio: false,
       );
-      await _controller!.initialize();
-      if (mounted) setState(() {});
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _cameraError = 'تعذر تشغيل الكاميرا: $e');
+      await controller.initialize();
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+      setState(() {
+        _cameraController = controller;
+        _cameraError = null;
+      });
+    } catch (error) {
+      if (mounted) setState(() => _cameraError = error.toString());
     }
+  }
+
+  Future<void> _takePhoto() async {
+    final controller = _cameraController;
+    if (controller == null || !controller.value.isInitialized) return;
+    final picture = await controller.takePicture();
+    setState(() => _photo = File(picture.path));
   }
 
   Future<void> _switchCamera() async {
-    if (_cameras.length < 2) return;
-    await _controller?.dispose();
-    _controller = null;
-    final nextDirection = _lensDirection == CameraLensDirection.front
-        ? CameraLensDirection.back
-        : CameraLensDirection.front;
-    if (mounted) setState(() => _lensDirection = nextDirection);
-    await _initCamera();
+    final controller = _cameraController;
+    if (controller == null) return;
+    final current = controller.description.lensDirection;
+    await _initCamera(
+      current == CameraLensDirection.front
+          ? CameraLensDirection.back
+          : CameraLensDirection.front,
+    );
   }
 
-  Future<void> _captureAndScan() async {
-    if (_controller == null || !_controller!.value.isInitialized) return;
-    setState(() => _isScanning = true);
-
-    try {
-      final XFile photo = await _controller!.takePicture();
-      final File imageFile = File(photo.path);
-
-      final inputImage = InputImage.fromFile(imageFile);
-      final faceDetector = FaceDetector(
-        options: FaceDetectorOptions(
-          enableClassification: true,
-          enableContours: true,
-          enableLandmarks: true,
-          enableTracking: true,
-          minFaceSize: 0.15,
-          performanceMode: FaceDetectorMode.accurate,
-        ),
-      );
-      final faces = await faceDetector.processImage(inputImage);
-      await faceDetector.close();
-
-      setState(() => _isScanning = false);
-
-      if (faces.isEmpty) {
-        _showDialog('لم يتم اكتشاف وجه', 'يرجى التقاط صورة واضحة للوجه');
-        return;
-      }
-      if (faces.length > 1) {
-        _showDialog('تم اكتشاف أكثر من وجه', 'يرجى أن يظهر شخص واحد فقط في الصورة');
-        return;
-      }
-
-      final capturedSignature = buildFaceSignature(faces.first);
-      List<double>? capturedEmbedding;
-      try {
-        capturedEmbedding =
-            await SFaceEmbeddingService.instance.embedding(imageFile, faces.first);
-      } catch (_) {
-        capturedEmbedding = null;
-      }
-
-      final box = Hive.box('peopleBox');
-      String? bestMatchName;
-      List<String> bestMatchMessages = [];
-      double bestScore = 0.0;
-
-      for (int i = 0; i < box.length; i++) {
-        final person = box.getAt(i) as Map?;
-        if (person == null) continue;
-        final storedSignatures = <String>[];
-        final multiple = person['faceSignatures'];
-        if (multiple is List) {
-          storedSignatures.addAll(multiple.whereType<String>());
-        }
-        final legacy = person['faceSignature'] as String?;
-        if (legacy != null) storedSignatures.add(legacy);
-        final storedEmbeddings = <List<double>>[];
-        final multipleEmbeddings = person['faceEmbeddings'];
-        if (multipleEmbeddings is List) {
-          storedEmbeddings.addAll(
-            multipleEmbeddings.whereType<String>().map(
-                  (value) => SFaceEmbeddingService.instance.decodeEmbedding(value),
-                ),
-          );
-        }
-        final legacyEmbedding = person['faceEmbedding'] as String?;
-        if (legacyEmbedding != null) {
-          storedEmbeddings.add(
-            SFaceEmbeddingService.instance.decodeEmbedding(legacyEmbedding),
-          );
-        }
-
-        if (storedSignatures.isEmpty && storedEmbeddings.isEmpty) continue;
-
-        var score = 0.0;
-        if (capturedEmbedding != null && storedEmbeddings.isNotEmpty) {
-          for (final storedEmbedding in storedEmbeddings) {
-            final embeddingScore =
-                SFaceEmbeddingService.instance.cosineSimilarity(
-              capturedEmbedding,
-              storedEmbedding,
-            );
-            if (embeddingScore > score) score = embeddingScore;
-          }
-        } else {
-          for (final storedSignature in storedSignatures.toSet()) {
-            score = [
-              score,
-              compareFaceSignatures(capturedSignature, storedSignature),
-            ].reduce((a, b) => a > b ? a : b);
-          }
-        }
-        final threshold = capturedEmbedding != null &&
-                storedEmbeddings.isNotEmpty
-            ? 0.363
-            : 0.58;
-        if (score > bestScore && score > threshold) {
-          bestScore = score;
-          bestMatchName = person['name'] as String?;
-          bestMatchMessages = List<String>.from(person['messages'] ?? []);
-        }
-      }
-
-      if (bestMatchName != null && bestMatchMessages.isNotEmpty) {
-        _showResultDialog(bestMatchName, bestMatchMessages);
-      } else {
-        _showDialog('الشخص غير مسجل', 'لم يتم العثور على هذا الشخص في قاعدة البيانات');
-      }
-    } catch (e) {
-      setState(() => _isScanning = false);
-      _showDialog('خطأ', 'حدث خطأ أثناء المسح: $e');
+  Future<void> _showMessage() async {
+    final name = _nameController.text.trim();
+    if (name.isEmpty) {
+      _showError('يرجى إدخال الاسم');
+      return;
     }
-  }
+    if (_photo == null) {
+      _showError('يرجى أخذ صورة');
+      return;
+    }
 
-  void _showDialog(String title, String content) {
-    showDialog(
+    setState(() => _isAnalyzing = true);
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    if (!mounted) return;
+    setState(() => _isAnalyzing = false);
+
+    final box = Hive.box('peopleBox');
+    List<String>? messages;
+    for (final value in box.values) {
+      if (value is Map &&
+          value['name']?.toString().trim().toLowerCase() ==
+              name.toLowerCase()) {
+        messages = List<String>.from(value['messages'] ?? []);
+        break;
+      }
+    }
+
+    if (messages == null || messages.isEmpty) {
+      _showError('لا توجد رسائل لهذا الاسم');
+      return;
+    }
+    final message = messages[Random().nextInt(messages.length)];
+    showDialog<void>(
       context: context,
       builder: (_) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text(
-          title,
-          style: const TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Color(0xFF1E293B),
-            fontSize: 20,
-          ),
-        ),
-        content: Text(
-          content,
-          style: const TextStyle(
-            color: Color(0xFF64748B),
-            fontSize: 16,
-            height: 1.5,
-          ),
-        ),
+        title: Text('مرحباً $name'),
+        content: Text(message),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text(
-              'حسناً',
-              style: TextStyle(
-                color: Color(0xFF6D28D9),
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            child: const Text('إغلاق'),
           ),
         ],
       ),
     );
   }
 
-  void _showResultDialog(String name, List<String> messages) {
-    final random = messages[
-        DateTime.now().millisecond % messages.length];
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        backgroundColor: const Color(0xFF10B981).withValues(alpha: 0.95),
-        title: Text(
-          'أهلاً بك $name',
-          style: const TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Colors.white,
-            fontSize: 24,
-          ),
-        ),
-        content: Text(
-          random,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 18,
-            height: 1.6,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text(
-              'إغلاق',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
+  void _showError(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
   @override
   void dispose() {
-    _controller?.dispose();
+    _cameraController?.dispose();
+    _nameController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: _cameraError != null
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(
-                  _cameraError!,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.white, fontSize: 16),
-                ),
-              ),
-            )
-          : _controller == null || !_controller!.value.isInitialized
-          ? const Center(child: CircularProgressIndicator(color: Colors.white))
-          : Stack(
-              children: [
-                // Camera preview with border
-                Container(
-                  width: double.infinity,
-                  height: double.infinity,
-                  decoration: BoxDecoration(
-                    border: Border.all(
-                      color: const Color(0xFF6D28D9),
-                      width: 4,
-                    ),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(16),
-                    child: CameraPreview(_controller!),
-                  ),
-                ),
-                // Corner scanner effect
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: CustomPaint(
-                      painter: ScannerFramePainter(),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  top: 48,
-                  right: 16,
-                  child: SafeArea(
-                    child: FilledButton.icon(
-                      onPressed: _isScanning ? null : _switchCamera,
-                      icon: const Icon(Icons.cameraswitch_rounded),
-                      label: Text(
-                        _lensDirection == CameraLensDirection.front
-                            ? 'أمامية'
-                            : 'خلفية',
-                      ),
-                    ),
-                  ),
-                ),
-                // Scan overlay
-                if (_isScanning)
-                  Container(
-                    color: Colors.black.withValues(alpha: 0.5),
-                    child: const Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          CircularProgressIndicator(
-                            color: Color(0xFF6D28D9),
-                          ),
-                          SizedBox(height: 20),
-                          Text(
-                            'جاري المسح والتعرف على الوجه...',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 18,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
+    final controller = _cameraController;
+    return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextField(
+            controller: _nameController,
+            decoration: const InputDecoration(
+              labelText: 'الاسم',
+              prefixIcon: Icon(Icons.person_outline),
             ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _isScanning ? null : _captureAndScan,
-        backgroundColor: const Color(0xFF6D28D9),
-        child: const Icon(
-          Icons.camera_alt_rounded,
-          color: Colors.white,
-          size: 28,
-        ),
-      ),
-      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
-    );
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            height: 420,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(18),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (_photo != null)
+                    Image.file(_photo!, fit: BoxFit.cover)
+                  else if (controller != null && controller.value.isInitialized)
+                    CameraPreview(controller)
+                  else
+                    Center(
+                      child: Text(_cameraError ?? 'جاري تشغيل الكاميرا...'),
+                    ),
+                  if (_cameraError == null)
+                    Positioned(
+                      top: 12,
+                      right: 12,
+                      child: FilledButton.icon(
+                        onPressed: _switchCamera,
+                        icon: const Icon(Icons.cameraswitch),
+                        label: const Text('تبديل الكاميرا'),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _isAnalyzing ? null : _takePhoto,
+            icon: const Icon(Icons.camera_alt),
+            label: Text(_photo == null ? 'تصوير' : 'إعادة التصوير'),
+          ),
+          const SizedBox(height: 8),
+          FilledButton.tonalIcon(
+            onPressed: _isAnalyzing ? null : _showMessage,
+            icon: _isAnalyzing
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.auto_awesome),
+            label: Text(_isAnalyzing ? 'جاري التحليل...' : 'عرض الرسالة'),
+          ),
+        ],
+      );
   }
-}
-
-class ScannerFramePainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = const Color(0xFF6D28D9)
-      ..strokeWidth = 4
-      ..style = PaintingStyle.stroke;
-
-    final cornerLength = 40.0;
-    final cornerThickness = 6.0;
-
-    // Top-left
-    canvas.drawLine(
-      Offset(40, 40),
-      Offset(40 + cornerLength, 40),
-      paint..strokeWidth = cornerThickness,
-    );
-    canvas.drawLine(
-      Offset(40, 40),
-      Offset(40, 40 + cornerLength),
-      paint..strokeWidth = cornerThickness,
-    );
-
-    // Top-right
-    canvas.drawLine(
-      Offset(size.width - 40, 40),
-      Offset(size.width - 40 - cornerLength, 40),
-      paint..strokeWidth = cornerThickness,
-    );
-    canvas.drawLine(
-      Offset(size.width - 40, 40),
-      Offset(size.width - 40, 40 + cornerLength),
-      paint..strokeWidth = cornerThickness,
-    );
-
-    // Bottom-left
-    canvas.drawLine(
-      Offset(40, size.height - 40),
-      Offset(40 + cornerLength, size.height - 40),
-      paint..strokeWidth = cornerThickness,
-    );
-    canvas.drawLine(
-      Offset(40, size.height - 40),
-      Offset(40, size.height - 40 - cornerLength),
-      paint..strokeWidth = cornerThickness,
-    );
-
-    // Bottom-right
-    canvas.drawLine(
-      Offset(size.width - 40, size.height - 40),
-      Offset(size.width - 40 - cornerLength, size.height - 40),
-      paint..strokeWidth = cornerThickness,
-    );
-    canvas.drawLine(
-      Offset(size.width - 40, size.height - 40),
-      Offset(size.width - 40, size.height - 40 - cornerLength),
-      paint..strokeWidth = cornerThickness,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

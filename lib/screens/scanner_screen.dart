@@ -60,8 +60,13 @@ class _ScannerScreenState extends State<ScannerScreen> {
   Future<void> _takePhoto() async {
     final controller = _cameraController;
     if (controller == null || !controller.value.isInitialized) return;
+    if (_nameController.text.trim().isEmpty) {
+      _showError('يرجى إدخال الاسم أولاً');
+      return;
+    }
     final picture = await controller.takePicture();
     setState(() => _photo = File(picture.path));
+    await _showMessage();
   }
 
   Future<void> _switchCamera() async {
@@ -79,10 +84,6 @@ class _ScannerScreenState extends State<ScannerScreen> {
     final name = _nameController.text.trim();
     if (name.isEmpty) {
       _showError('يرجى إدخال الاسم');
-      return;
-    }
-    if (_photo == null) {
-      _showError('يرجى أخذ صورة');
       return;
     }
 
@@ -107,18 +108,26 @@ class _ScannerScreenState extends State<ScannerScreen> {
       return;
     }
     final message = messages[Random().nextInt(messages.length)];
-    showDialog<void>(
+    await showGeneralDialog<void>(
       context: context,
-      builder: (_) => AlertDialog(
-        title: Text('مرحباً $name'),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('إغلاق'),
+      barrierDismissible: true,
+      barrierLabel: 'إغلاق',
+      barrierColor: Colors.black.withValues(alpha: 0.72),
+      transitionDuration: const Duration(milliseconds: 320),
+      pageBuilder: (_, __, ___) => _MessageSheet(message: message),
+      transitionBuilder: (_, animation, __, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.92, end: 1).animate(curved),
+            child: child,
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -183,18 +192,112 @@ class _ScannerScreenState extends State<ScannerScreen> {
             label: Text(_photo == null ? 'تصوير' : 'إعادة التصوير'),
           ),
           const SizedBox(height: 8),
-          FilledButton.tonalIcon(
-            onPressed: _isAnalyzing ? null : _showMessage,
-            icon: _isAnalyzing
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.auto_awesome),
-            label: Text(_isAnalyzing ? 'جاري التحليل...' : 'عرض الرسالة'),
-          ),
         ],
       );
+  }
+}
+
+class _MessageSheet extends StatelessWidget {
+  const _MessageSheet({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 560),
+              padding: const EdgeInsets.fromLTRB(28, 20, 28, 28),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(28),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF6D28D9).withValues(alpha: 0.28),
+                    blurRadius: 40,
+                    offset: const Offset(0, 18),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Align(
+                    alignment: AlignmentDirectional.topEnd,
+                    child: IconButton(
+                      tooltip: 'إغلاق',
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ),
+                  Container(
+                    width: 72,
+                    height: 72,
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                        colors: [Color(0xFF6D28D9), Color(0xFFC084FC)],
+                      ),
+                    ),
+                    child: const Icon(
+                      Icons.auto_awesome_rounded,
+                      color: Colors.white,
+                      size: 34,
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  const Text(
+                    'الرسالة',
+                    style: TextStyle(
+                      color: Color(0xFF64748B),
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    message,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Color(0xFF1E293B),
+                      fontSize: 25,
+                      height: 1.45,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 28),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(context),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        backgroundColor: const Color(0xFF6D28D9),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      child: const Text(
+                        'إغلاق',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

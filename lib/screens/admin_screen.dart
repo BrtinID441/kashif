@@ -1,0 +1,334 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
+
+class AdminScreen extends StatefulWidget {
+  const AdminScreen({super.key});
+
+  @override
+  State<AdminScreen> createState() => _AdminScreenState();
+}
+
+class _AdminScreenState extends State<AdminScreen> {
+  final _nameController = TextEditingController();
+  final _messageController = TextEditingController();
+  File? _image;
+  String? _faceSignature;
+  bool _isGenerating = false;
+
+  Future<void> _pickImage() async {
+    final pickedFile = await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (pickedFile != null) {
+      final imageFile = File(pickedFile.path);
+      setState(() {
+        _image = imageFile;
+        _faceSignature = null;
+        _isGenerating = true;
+      });
+      final signature = await _generateFaceSignature(imageFile);
+      if (mounted) {
+        setState(() {
+          _faceSignature = signature;
+          _isGenerating = false;
+        });
+      }
+    }
+  }
+
+  Future<String?> _generateFaceSignature(File imageFile) async {
+    final inputImage = InputImage.fromFile(imageFile);
+    final faceDetector = FaceDetector(options: FaceDetectorOptions(
+      enableClassification: true,
+      enableContours: true,
+      enableLandmarks: true,
+    ));
+    final faces = await faceDetector.processImage(inputImage);
+    await faceDetector.close();
+    if (faces.isEmpty) return null;
+    return jsonEncode(_buildFaceSignature(faces.first));
+  }
+
+  Map<String, double> _buildFaceSignature(Face face) {
+    return {
+      'bbWidth': face.boundingBox.width.toDouble(),
+      'bbHeight': face.boundingBox.height.toDouble(),
+      'bbLeft': face.boundingBox.left.toDouble(),
+      'bbTop': face.boundingBox.top.toDouble(),
+      'headZ': face.headEulerAngleZ ?? 0.0,
+      'smile': face.smilingProbability ?? 0.0,
+      'leftEye': face.leftEyeOpenProbability ?? 0.0,
+      'rightEye': face.rightEyeOpenProbability ?? 0.0,
+    };
+  }
+
+  void _saveData() {
+    if (_nameController.text.isNotEmpty &&
+        _image != null &&
+        _faceSignature != null) {
+      final box = Hive.box('peopleBox');
+      box.add({
+        'name': _nameController.text,
+        'imagePath': _image!.path,
+        'messages': [_messageController.text],
+        'faceSignature': _faceSignature,
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('تم حفظ الشخص بنجاح ✅'),
+            backgroundColor: Color(0xFF10B981),
+          ),
+        );
+      }
+      Navigator.pop(context);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('الرجاء إدخال الاسم والصورة والرسالة والتأكد من ظهور وجه في الصورة'),
+        backgroundColor: Color(0xFFEF4444),
+      ));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('إضافة شخص جديد'),
+        elevation: 0,
+        centerTitle: true,
+      ),
+      body: Container(
+        color: const Color(0xFFF8FAFC),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              const Icon(
+                Icons.person_add_alt_rounded,
+                size: 80,
+                color: Color(0xFF6D28D9),
+              ),
+              const SizedBox(height: 24),
+              const Text(
+                'أضف شخص جديد',
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF1E293B),
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'أدخل بيانات الشخص وحدد صورته للتوثيق',
+                style: TextStyle(
+                  fontSize: 16,
+                  color: Color(0xFF64748B),
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 32),
+              _buildTextField(
+                controller: _nameController,
+                label: 'الاسم الكامل',
+                icon: Icons.person_rounded,
+              ),
+              const SizedBox(height: 16),
+              _buildTextField(
+                controller: _messageController,
+                label: 'الرسالة',
+                icon: Icons.message_rounded,
+              ),
+              const SizedBox(height: 24),
+              _buildImageSection(),
+              const SizedBox(height: 24),
+              if (_isGenerating) ...[
+                Container(
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF6D28D9).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: const Column(
+                    children: [
+                      CircularProgressIndicator(
+                        color: Color(0xFF6D28D9),
+                      ),
+                      SizedBox(height: 12),
+                      Text(
+                        'جاري تحليل الوجه...',
+                        style: TextStyle(
+                          color: Color(0xFF6D28D9),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (_faceSignature != null && !_isGenerating) ...[
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF10B981).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.3)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.check_circle_rounded,
+                        color: Color(0xFF10B981),
+                        size: 20,
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text(
+                          'تم تحليل الوجه بنجاح ✅',
+                          style: TextStyle(
+                            color: Color(0xFF10B981),
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 32),
+              SizedBox(
+                width: double.infinity,
+                height: 56,
+                child: ElevatedButton.icon(
+                  onPressed: _isGenerating ? null : _saveData,
+                  icon: const Icon(Icons.save_rounded),
+                  label: const Text(
+                    'حفظ الشخص',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF6D28D9),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    elevation: 4,
+                    shadowColor: const Color(0xFF6D28D9).withValues(alpha: 0.4),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTextField({
+    required TextEditingController controller,
+    required String label,
+    required IconData icon,
+  }) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: TextField(
+        controller: controller,
+        decoration: InputDecoration(
+          labelText: label,
+          labelStyle: const TextStyle(color: Color(0xFF64748B)),
+          prefixIcon: Icon(icon, color: const Color(0xFF6D28D9)),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: BorderSide.none,
+          ),
+          filled: true,
+          fillColor: Colors.white,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildImageSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        const Text(
+          'صورة الشخص',
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+            color: Color(0xFF1E293B),
+          ),
+        ),
+        const SizedBox(height: 12),
+        GestureDetector(
+          onTap: _isGenerating ? null : _pickImage,
+          child: Container(
+            width: double.infinity,
+            height: 200,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: _image != null ? const Color(0xFF10B981) : const Color(0xFFE2E8F0),
+                width: 2,
+                style: BorderStyle.solid,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.03),
+                  blurRadius: 10,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: _image != null
+                ? ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: Image.file(
+                      _image!,
+                      width: double.infinity,
+                      height: 200,
+                      fit: BoxFit.cover,
+                    ),
+                  )
+                : Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.add_a_photo_rounded,
+                        size: 48,
+                        color: const Color(0xFF6D28D9).withValues(alpha: 0.6),
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'انقر لاختيار صورة من المعرض',
+                        style: TextStyle(
+                          color: Color(0xFF64748B),
+                          fontSize: 14,
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+}
